@@ -1,0 +1,79 @@
+{
+  "project": {
+    "name": "QA Agents System",
+    "version": "1.0.0",
+    "description": "Modular QA automation system with Playwright and AI integration"
+  },
+  "discovery": {
+    "baseUrl": "https://example.com",
+    "maxDepth": 3,
+    "maxPages": 50,
+    "timeout": 30000,
+    "waitTime": 2000,
+    "respectRobotsTxt": true,
+    "followExternalLinks": false,
+    "excludePatterns": [
+      "*.pdf",
+      "*.jpg",
+      "*.jpeg",
+      "*.png",
+      "*.gif",
+      "*.svg",
+      "*.webp",
+      "*.css",
+      "*.js",
+      "*.ico",
+      "*.woff",
+      "*.woff2",
+      "*.ttf",
+      "*.eot",
+      "*.mp4",
+      "*.mp3",
+      "*.avi",
+      "*.zip",
+      "*.rar",
+      "*.tar",
+      "*.gz",
+      "mailto:",
+      "tel:",
+      "javascript:",
+      "#"
+    ]
+  },
+  "ai": {
+    "enabled": true,
+    "model": "gpt-4",
+    "temperature": 0.3,
+    "maxTokens": 2000,
+    "enhanceDiscovery": true
+  },
+  "output": {
+    "directory": "./output",
+    "format": "json",
+    "includeMetadata": true,
+    "generateReport": true
+  },
+  "playwright": {
+    "headless": true,
+    "browser": "chromium",
+    "viewport": {
+      "width": 1280,
+      "height": 720
+    },
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+  },
+  "authentication": {
+    "enabled": false,
+    "loginUrl": null,
+    "credentials": {
+      "username": "",
+      "password": ""
+    },
+    "loginSelectors": {
+      "usernameField": "#username",
+      "passwordField": "#password", 
+      "loginButton": "#login-button"
+    },
+    "successIndicator": null
+  }
+}

@@ -1,0 +1,165 @@
+# Environment and Configuration Files
+.env
+.env.local
+.env.development
+.env.test
+.env.production
+config/local.json
+config/development.json
+config/production.json
+
+# Node.js Dependencies
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+.pnpm-debug.log*
+
+# Runtime and Cache Files
+.npm
+.eslintcache
+.stylelintcache
+.rpt2_cache/
+.rts2_cache_cjs/
+.rts2_cache_es/
+.rts2_cache_umd/
+
+# Build and Distribution
+dist/
+build/
+out/
+.next/
+.nuxt/
+.vuepress/dist
+.serverless/
+
+# Testing and Coverage
+coverage/
+*.lcov
+.nyc_output
+test-results/
+playwright-report/
+test-results.xml
+junit.xml
+
+# Playwright and Browser Files
+.playwright/
+playwright/.auth/
+test-results/
+playwright-report/
+browsers/
+chromium-*/
+firefox-*/
+webkit-*/
+
+# IDE and Editor Files
+.vscode/settings.json
+.vscode/launch.json
+.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Logs and Debug Files
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pids
+*.pid
+*.seed
+*.pid.lock
+
+# Runtime and Temporary Files
+.grunt
+lib-cov
+.tmp
+.temp
+temp/
+tmp/
+
+# Output and Generated Files
+output/
+reports/
+screenshots/
+videos/
+downloads/
+artifacts/
+
+# AI and API Keys (additional protection)
+openai.key
+*.key
+secrets/
+credentials/
+auth/
+tokens/
+
+# Database Files
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+
+# OS and System Files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# Archives and Compressed Files
+*.7z
+*.dmg
+*.gz
+*.iso
+*.jar
+*.rar
+*.tar
+*.zip
+
+# Optional npm cache directory
+.npm
+
+# Optional eslint cache
+.eslintcache
+
+# Optional REPL history
+.node_repl_history
+
+# Output of 'npm pack'
+*.tgz
+
+# Yarn Integrity file
+.yarn-integrity
+
+# dotenv environment variables file
+.env.test
+
+# parcel-bundler cache (https://parceljs.org/)
+.cache
+.parcel-cache
+
+# Stores VSCode versions used for testing VSCode extensions
+.vscode-test
+
+# yarn v2
+.yarn/cache
+.yarn/unplugged
+.yarn/build-state.yml
+.yarn/install-state.gz
+.pnp.*
+
+# Custom Project Specific
+backup/
+old/
+archive/
+*.backup
+*.bak

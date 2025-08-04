@@ -1,0 +1,526 @@
+const { chromium } = require('playwright');
+const fs = require('fs').promises;
+const path = require('path');
+const crypto = require('crypto');
+const { parse } = require('csv-parse');
+const { createReadStream } = require('fs');
+const SessionManager = require('../utils/sessionManager');
+
+/**
+ * URL Metadata Agent - Extracts and monitors webpage metadata
+ * Detects and tracks changes in webpage structure and content over time
+ */
+class URLMetadataAgent {
+    constructor(config = {}) {
+        this.config = {
+            urlsFile: path.join(process.cwd(), 'data', 'urls', 'urls.csv'),
+            outputDir: path.join(process.cwd(), 'output', 'metadata'),
+            playwright: {
+                headless: true,
+                viewport: { width: 1280, height: 720 },
+                userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            },
+            ...config
+        };
+
+        this.browser = null;
+        this.context = null;
+        this.authContext = null;
+        this.sessionManager = new SessionManager(config.auth);
+        this.changedPages = new Set();
+        this.errors = [];
+    }
+
+    /**
+     * Initialize browser and context
+     */
+    async initialize() {
+        try {
+            this.browser = await chromium.launch({
+                headless: this.config.playwright.headless
+            });
+
+            // Create normal context for non-authenticated pages
+            this.context = await this.browser.newContext({
+                viewport: this.config.playwright.viewport,
+                userAgent: this.config.playwright.userAgent
+            });
+
+            // Create authenticated context for protected pages
+            try {
+                const { context } = await this.sessionManager.createAuthenticatedContext(this.browser);
+                this.authContext = context;
+                console.log('🔐 Authentication successful');
+            } catch (authError) {
+                console.warn('⚠️ Authentication failed:', authError.message);
+                this.authContext = null;
+            }
+
+            // Create output directory if it doesn't exist
+            await fs.mkdir(this.config.outputDir, { recursive: true });
+            
+            console.log('🚀 Browser initialized successfully');
+            return true;
+        } catch (error) {
+            console.error('❌ Failed to initialize browser:', error.message);
+            this.errors.push({
+                type: 'initialization',
+                message: error.message,
+                timestamp: new Date().toISOString()
+            });
+            return false;
+        }
+    }
+
+    /**
+     * Read URLs from CSV file
+     */
+    async readUrlsFromCsv() {
+        const urls = [];
+        const parser = parse({ 
+            delimiter: ',',
+            columns: true // Parse header row
+        });
+
+        return new Promise((resolve, reject) => {
+            createReadStream(this.config.urlsFile)
+                .pipe(parser)
+                .on('data', (row) => {
+                    // Get URL from the 'URLs' column or first column if no header
+                    const url = row.URLs || row[Object.keys(row)[0]];
+                    if (url) urls.push(url);
+                })
+                .on('end', () => resolve(urls))
+                .on('error', reject);
+        });
+    }
+
+    /**
+     * Generate slug from URL for file naming
+     */
+    generateSlug(url) {
+        return url
+            .replace(/^https?:\/\//, '')
+            .replace(/[^\w\s-]/g, '-')
+            .replace(/[-\s]+/g, '-')
+            .toLowerCase();
+    }
+
+    /**
+     * Extract metadata from a page
+     */
+    async extractMetadata(page, url) {
+        try {
+            const metadata = {
+                url,
+                timestamp: new Date().toISOString(),
+                title: await page.title(),
+                meta: await this.extractMetaTags(page),
+                login: await this.detectLoginForm(page),
+                structure: {
+                    headers: await this.extractHeaders(page),
+                    lists: await this.extractLists(page),
+                    tables: await this.extractTables(page),
+                    forms: await this.extractForms(page),
+                    buttons: await this.extractButtons(page),
+                    navigation: await this.extractNavigation(page)
+                },
+                dom: await this.extractDOMStructure(page),
+                contentTags: await this.extractContentTags(page)
+            };
+
+            return metadata;
+        } catch (error) {
+            throw new Error(`Failed to extract metadata: ${error.message}`);
+        }
+    }
+
+    /**
+     * Extract meta tags
+     */
+    async extractMetaTags(page) {
+        return page.evaluate(() => {
+            const meta = {};
+            document.querySelectorAll('meta').forEach(tag => {
+                const name = tag.getAttribute('name') || tag.getAttribute('property');
+                const content = tag.getAttribute('content');
+                if (name && content) {
+                    meta[name] = content;
+                }
+            });
+            return meta;
+        });
+    }
+
+    /**
+     * Detect login form or redirect
+     */
+    async detectLoginForm(page) {
+        return page.evaluate(() => {
+            const hasLoginForm = document.querySelector('form') !== null &&
+                (document.querySelector('input[type="password"]') !== null ||
+                document.querySelector('[id*="login" i], [class*="login" i], [id*="signin" i], [class*="signin" i]') !== null);
+            
+            const hasLoginRedirect = Array.from(document.querySelectorAll('a')).some(a => 
+                a.textContent.toLowerCase().includes('login') || 
+                a.textContent.toLowerCase().includes('sign in'));
+
+            return {
+                hasLoginForm,
+                hasLoginRedirect
+            };
+        });
+    }
+
+    /**
+     * Extract all header tags
+     */
+    async extractHeaders(page) {
+        return page.evaluate(() => {
+            const headers = {};
+            ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'].forEach(tag => {
+                headers[tag] = Array.from(document.querySelectorAll(tag)).map(h => h.textContent.trim());
+            });
+            return headers;
+        });
+    }
+
+    /**
+     * Extract lists
+     */
+    async extractLists(page) {
+        return page.evaluate(() => {
+            const lists = {
+                ordered: Array.from(document.querySelectorAll('ol')).map(ol => ({
+                    items: Array.from(ol.querySelectorAll('li')).map(li => li.textContent.trim())
+                })),
+                unordered: Array.from(document.querySelectorAll('ul')).map(ul => ({
+                    items: Array.from(ul.querySelectorAll('li')).map(li => li.textContent.trim())
+                }))
+            };
+            return lists;
+        });
+    }
+
+    /**
+     * Extract tables
+     */
+    async extractTables(page) {
+        return page.evaluate(() => {
+            return Array.from(document.querySelectorAll('table')).map(table => ({
+                headers: Array.from(table.querySelectorAll('th')).map(th => th.textContent.trim()),
+                rowCount: table.querySelectorAll('tr').length
+            }));
+        });
+    }
+
+    /**
+     * Extract forms
+     */
+    async extractForms(page) {
+        return page.evaluate(() => {
+            return Array.from(document.querySelectorAll('form')).map(form => ({
+                id: form.id,
+                action: form.action,
+                method: form.method,
+                fields: Array.from(form.querySelectorAll('input, select, textarea')).map(field => ({
+                    type: field.type || field.tagName.toLowerCase(),
+                    name: field.name,
+                    id: field.id,
+                    required: field.required
+                }))
+            }));
+        });
+    }
+
+    /**
+     * Extract buttons
+     */
+    async extractButtons(page) {
+        return page.evaluate(() => {
+            return Array.from(document.querySelectorAll('button, input[type="button"], input[type="submit"], .button, [role="button"]'))
+                .map(btn => ({
+                    type: btn.tagName.toLowerCase(),
+                    text: btn.textContent.trim() || btn.value,
+                    role: btn.getAttribute('role')
+                }));
+        });
+    }
+
+    /**
+     * Extract navigation elements
+     */
+    async extractNavigation(page) {
+        return page.evaluate(() => {
+            const nav = {
+                breadcrumbs: Array.from(document.querySelectorAll('[aria-label*="breadcrumb" i], .breadcrumb, .breadcrumbs'))
+                    .map(b => Array.from(b.querySelectorAll('a')).map(a => ({
+                        text: a.textContent.trim(),
+                        href: a.href
+                    }))),
+                menus: Array.from(document.querySelectorAll('nav, [role="navigation"]'))
+                    .map(menu => ({
+                        items: Array.from(menu.querySelectorAll('a')).map(a => ({
+                            text: a.textContent.trim(),
+                            href: a.href
+                        }))
+                    })),
+                links: Array.from(document.querySelectorAll('a[href]:not([href^="#"])')).map(a => ({
+                    text: a.textContent.trim(),
+                    href: a.href
+                }))
+            };
+            return nav;
+        });
+    }
+
+    /**
+     * Extract simplified DOM structure
+     */
+    async extractDOMStructure(page) {
+        return page.evaluate(() => {
+            function simplifyNode(node, depth = 0) {
+                if (depth > 5) return null; // Limit depth to prevent huge structures
+                
+                if (node.nodeType === Node.TEXT_NODE) {
+                    const text = node.textContent.trim();
+                    return text ? { type: '#text', content: text } : null;
+                }
+
+                if (node.nodeType === Node.ELEMENT_NODE) {
+                    const element = {
+                        tag: node.tagName.toLowerCase(),
+                        role: node.getAttribute('role'),
+                        children: []
+                    };
+
+                    for (const child of node.childNodes) {
+                        const simplified = simplifyNode(child, depth + 1);
+                        if (simplified) element.children.push(simplified);
+                    }
+
+                    return element;
+                }
+
+                return null;
+            }
+
+            return simplifyNode(document.body);
+        });
+    }
+
+    /**
+     * Extract content tags and dynamic elements
+     */
+    async extractContentTags(page) {
+        return page.evaluate(() => {
+            const tags = {
+                keywords: Array.from(document.querySelectorAll('[data-keyword], [class*="keyword"], [class*="tag"]'))
+                    .map(el => el.textContent.trim()),
+                dynamic: {
+                    charts: document.querySelectorAll('[class*="chart"], [class*="graph"], canvas').length > 0,
+                    maps: document.querySelectorAll('[class*="map"], iframe[src*="map"]').length > 0,
+                    carousels: document.querySelectorAll('[class*="carousel"], [class*="slider"], [role="slider"]').length > 0
+                }
+            };
+            return tags;
+        });
+    }
+
+    /**
+     * Generate hash of metadata content, excluding dynamic elements
+     */
+    generateHash(metadata) {
+        // Create a stable version of metadata without dynamic content
+        const stableMetadata = {
+            url: metadata.url,
+            title: metadata.title,
+            meta: {
+                ...metadata.meta,
+                // Remove potentially dynamic meta tags
+                viewport: undefined,
+                'csrf-token': undefined,
+                'request-id': undefined
+            },
+            structure: {
+                headers: metadata.structure.headers,
+                lists: metadata.structure.lists,
+                tables: metadata.structure.tables,
+                forms: metadata.structure.forms.map(form => ({
+                    ...form,
+                    // Remove dynamic form attributes
+                    action: form.action.replace(/\?.*$/, ''), // Remove query params
+                    fields: form.fields.map(field => ({
+                        type: field.type,
+                        name: field.name,
+                        required: field.required
+                    }))
+                })),
+                buttons: metadata.structure.buttons.map(btn => ({
+                    type: btn.type,
+                    text: btn.text
+                })),
+                navigation: {
+                    breadcrumbs: metadata.structure.navigation.breadcrumbs.map(b => ({
+                        text: b.text,
+                        href: b.href.replace(/\?.*$/, '') // Remove query params
+                    })),
+                    menus: metadata.structure.navigation.menus.map(menu => ({
+                        items: menu.items.map(item => ({
+                            text: item.text,
+                            href: item.href.replace(/\?.*$/, '') // Remove query params
+                        }))
+                    })),
+                    links: metadata.structure.navigation.links.map(link => ({
+                        text: link.text,
+                        href: link.href.replace(/\?.*$/, '') // Remove query params
+                    }))
+                }
+            },
+            contentTags: {
+                keywords: metadata.contentTags.keywords,
+                dynamic: metadata.contentTags.dynamic
+            }
+        };
+
+        // Remove any empty arrays or objects
+        const cleanMetadata = JSON.parse(JSON.stringify(stableMetadata, (key, value) => {
+            if (Array.isArray(value) && value.length === 0) return undefined;
+            if (value && typeof value === 'object' && Object.keys(value).length === 0) return undefined;
+            return value;
+        }));
+
+        return crypto
+            .createHash('sha256')
+            .update(JSON.stringify(cleanMetadata))
+            .digest('hex');
+    }
+
+    /**
+     * Process a single URL
+     */
+    async processUrl(url) {
+        try {
+            // Choose appropriate context based on URL
+            const requiresAuth = this.sessionManager.requiresAuth(url);
+            const context = requiresAuth ? this.authContext : this.context;
+            
+            if (requiresAuth && !this.authContext) {
+                throw new Error('Authentication required but no authenticated context available');
+            }
+
+            const page = await context.newPage();
+            
+            // Add timeout and retry logic for navigation
+            try {
+                await page.goto(url, { 
+                    waitUntil: 'networkidle',
+                    timeout: this.config.playwright?.timeout || 30000
+                });
+            } catch (navError) {
+                console.warn(`⚠️ Navigation timeout for ${url}, retrying with 'domcontentloaded' event...`);
+                await page.goto(url, { 
+                    waitUntil: 'domcontentloaded',
+                    timeout: this.config.playwright?.timeout || 30000
+                });
+            }
+
+            // Wait for the body to be available
+            await page.waitForSelector('body', { timeout: 5000 });
+
+            const metadata = await this.extractMetadata(page, url);
+            const hash = this.generateHash(metadata);
+            const slug = this.generateSlug(url);
+            const filePath = path.join(this.config.outputDir, `${slug}.json`);
+
+            let changed = true;
+            try {
+                const existingData = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+                changed = existingData.hash !== hash;
+            } catch (error) {
+                // File doesn't exist or is invalid, treat as changed
+            }
+
+            if (changed) {
+                await fs.writeFile(
+                    filePath,
+                    JSON.stringify({ ...metadata, hash }, null, 2),
+                    'utf-8'
+                );
+                this.changedPages.add(url);
+                console.log(`✅ Updated metadata for ${url}`);
+            } else {
+                console.log(`ℹ️ No changes detected for ${url}`);
+            }
+
+            await page.close();
+        } catch (error) {
+            console.error(`❌ Error processing ${url}:`, error.message);
+            this.errors.push({
+                type: 'processing',
+                url,
+                message: error.message,
+                timestamp: new Date().toISOString()
+            });
+        }
+    }
+
+    /**
+     * Process all URLs and generate metadata
+     */
+    async processUrls() {
+        if (!await this.initialize()) {
+            throw new Error('Failed to initialize browser');
+        }
+
+        try {
+            const urls = await this.readUrlsFromCsv();
+            console.log(`📋 Found ${urls.length} URLs to process`);
+
+            // Process URLs in parallel with a concurrency limit
+            const concurrency = 5;
+            for (let i = 0; i < urls.length; i += concurrency) {
+                const batch = urls.slice(i, i + concurrency);
+                await Promise.all(batch.map(url => this.processUrl(url)));
+            }
+
+            console.log('\n📊 Summary:');
+            console.log(`Total URLs processed: ${urls.length}`);
+            console.log(`Pages updated: ${this.changedPages.size}`);
+            console.log(`Errors encountered: ${this.errors.length}`);
+
+            if (this.changedPages.size > 0) {
+                console.log('\n🔄 Changed pages:');
+                this.changedPages.forEach(url => console.log(`- ${url}`));
+            }
+
+            if (this.errors.length > 0) {
+                console.log('\n❌ Errors:');
+                this.errors.forEach(error => console.log(`- ${error.url}: ${error.message}`));
+            }
+
+        } finally {
+            await this.cleanup();
+        }
+    }
+
+    /**
+     * Cleanup resources
+     */
+    async cleanup() {
+        if (this.browser) {
+            if (this.authContext) {
+                await this.authContext.close();
+                this.authContext = null;
+            }
+            if (this.context) {
+                await this.context.close();
+                this.context = null;
+            }
+            await this.browser.close();
+            this.browser = null;
+        }
+    }
+}
+
+module.exports = URLMetadataAgent;

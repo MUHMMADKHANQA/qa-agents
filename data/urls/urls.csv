@@ -1,5 +1,3 @@
-URLs, requires_auth, page_title, page_description, page_keywords
-https://www.saucedemo.com,false,"Swag Labs","Swag Labs is a web application for testing e-commerce functionalities.","e-commerce, testing, automation"
-https://www.saucedemo.com/login,false,"Swag Labs Login","Login page for Swag Labs, an e-commerce testing site.","login, e-commerce, testing"
-https://www.saucedemo.com/products,true,"Swag Labs Products","Product catalog page of Swag Labs showcasing products available for purchase.","products, catalog, e-commerce"
-https://www.saucedemo.com/cart,true,"Swag Labs Cart","Cart page of Swag Labs displaying selected products for purchase.","cart, shopping, e-commerce"
+URLs,requires_auth,page_title,page_description,page_keywords
+https://www.saucedemo.com,false,"Swag Labs Login","Login page for Swag Labs e-commerce testing site","login, e-commerce, testing"
+https://www.saucedemo.com/inventory.html,false,"Swag Labs","Product catalog page showing available items","products, catalog, e-commerce"

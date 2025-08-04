@@ -5,10 +5,12 @@ const crypto = require('crypto');
 const { parse } = require('csv-parse');
 const { createReadStream } = require('fs');
 const SessionManager = require('../utils/sessionManager');
+const OpenAIService = require('../utils/openAIService');
+const PageAnalyzer = require('../utils/pageAnalyzer');
 
 /**
  * URL Metadata Agent - Extracts and monitors webpage metadata
- * Detects and tracks changes in webpage structure and content over time
+ * Uses AI to enhance metadata extraction and change detection
  */
 class URLMetadataAgent {
     constructor(config = {}) {
@@ -20,6 +22,12 @@ class URLMetadataAgent {
                 viewport: { width: 1280, height: 720 },
                 userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
             },
+            ai: {
+                enabled: true,
+                model: 'gpt-3.5-turbo', // Use a less token-intensive model
+                temperature: 0.3,
+                maxTokens: 1000
+            },
             ...config
         };
 
@@ -27,6 +35,7 @@ class URLMetadataAgent {
         this.context = null;
         this.authContext = null;
         this.sessionManager = new SessionManager(config.auth);
+        this.aiService = new OpenAIService(this.config.ai);
         this.changedPages = new Set();
         this.errors = [];
     }
@@ -107,32 +116,94 @@ class URLMetadataAgent {
     }
 
     /**
-     * Extract metadata from a page
+     * Get the filename for storing metadata
      */
-    async extractMetadata(page, url) {
+    getMetadataFilename(url) {
+        // Create a safe filename from URL
+        const urlObj = new URL(url);
+        const safeFilename = `${urlObj.hostname}${urlObj.pathname.replace(/\//g, '_')}${urlObj.search.replace(/[?&=]/g, '_')}`;
+        return `${safeFilename}.json`;
+    }
+
+    /**
+     * Save metadata to file
+     */
+    async saveMetadata(url, metadata) {
         try {
-            const metadata = {
+            // Create metadata directory if it doesn't exist
+            await fs.mkdir(this.config.outputDir, { recursive: true });
+
+            const filename = this.getMetadataFilename(url);
+            const filePath = path.join(this.config.outputDir, filename);
+
+            // Add timestamp and URL to metadata
+            const metadataToSave = {
                 url,
                 timestamp: new Date().toISOString(),
-                title: await page.title(),
-                meta: await this.extractMetaTags(page),
-                login: await this.detectLoginForm(page),
-                structure: {
-                    headers: await this.extractHeaders(page),
-                    lists: await this.extractLists(page),
-                    tables: await this.extractTables(page),
-                    forms: await this.extractForms(page),
-                    buttons: await this.extractButtons(page),
-                    navigation: await this.extractNavigation(page)
-                },
-                dom: await this.extractDOMStructure(page),
-                contentTags: await this.extractContentTags(page)
+                ...metadata
             };
 
-            return metadata;
+            await fs.writeFile(filePath, JSON.stringify(metadataToSave, null, 2));
+            return filePath;
         } catch (error) {
-            throw new Error(`Failed to extract metadata: ${error.message}`);
+            throw new Error(`Failed to save metadata: ${error.message}`);
         }
+    }
+
+    /**
+     * Load previous metadata if exists
+     */
+    async loadPreviousMetadata(url) {
+        try {
+            const filename = this.getMetadataFilename(url);
+            const filePath = path.join(this.config.outputDir, filename);
+            
+            const data = await fs.readFile(filePath, 'utf8');
+            return JSON.parse(data);
+        } catch (error) {
+            // Return null if file doesn't exist or can't be parsed
+            return null;
+        }
+    }
+
+    /**
+     * Extract metadata from a page with AI enhancement
+     */
+    async extractMetadata(page) {
+        const url = page.url();
+        const previousMetadata = await this.loadPreviousMetadata(url);
+
+        const basicMetadata = {
+            url,
+            title: await page.title(),
+            meta: await this.extractMetaTags(page),
+            structure: {
+                headers: await this.extractHeaders(page),
+                lists: await this.extractLists(page),
+                tables: await this.extractTables(page),
+                forms: await this.extractForms(page),
+                buttons: await this.extractButtons(page),
+                navigation: await this.extractNavigation(page),
+                dom: await this.extractDOMStructure(page)
+            },
+            contentTags: await this.extractContentTags(page),
+            authentication: await this.detectLoginForm(page)
+        };
+
+        if (this.config.ai.enabled && this.aiService) {
+            try {
+                const aiEnhancedMetadata = await this.aiService.enhanceMetadata(basicMetadata);
+                return {
+                    ...basicMetadata,
+                    ai: aiEnhancedMetadata
+                };
+            } catch (error) {
+                console.warn('⚠️ AI enhancement failed:', error.message);
+                return basicMetadata;
+            }
+        }
+
+        return basicMetadata;
     }
 
     /**
@@ -428,27 +499,59 @@ class URLMetadataAgent {
             // Wait for the body to be available
             await page.waitForSelector('body', { timeout: 5000 });
 
+            // Ensure output directory exists
+            await fs.mkdir(this.config.outputDir, { recursive: true });
+
             const metadata = await this.extractMetadata(page, url);
-            const hash = this.generateHash(metadata);
-            const slug = this.generateSlug(url);
-            const filePath = path.join(this.config.outputDir, `${slug}.json`);
+            
+            // Generate filename from URL
+            const filename = this.getMetadataFilename(url);
+            const filePath = path.join(this.config.outputDir, filename);
+
+            // If AI is enabled, enhance the metadata
+            let enhancedMetadata = {
+                url,
+                timestamp: new Date().toISOString(),
+                ...metadata
+            };
+
+            if (this.config.ai.enabled && this.aiService) {
+                try {
+                    const aiAnalysis = await this.aiService.enhanceMetadata(metadata);
+                    enhancedMetadata = {
+                        ...enhancedMetadata,
+                        ai: {
+                            timestamp: new Date().toISOString(),
+                            enhancedMetadata: aiAnalysis.enhancedMetadata,
+                            contentAnalysis: aiAnalysis.contentAnalysis
+                        }
+                    };
+                } catch (error) {
+                    console.warn(`⚠️ AI enhancement failed for ${url}:`, error.message);
+                }
+            }
+
+            // Generate hash after all metadata is complete
+            const hash = this.generateHash(enhancedMetadata);
+            const metadataWithHash = { ...enhancedMetadata, hash };
 
             let changed = true;
             try {
-                const existingData = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+                const existingData = await fs.readFile(filePath, 'utf-8').then(JSON.parse);
                 changed = existingData.hash !== hash;
             } catch (error) {
                 // File doesn't exist or is invalid, treat as changed
             }
 
             if (changed) {
-                await fs.writeFile(
-                    filePath,
-                    JSON.stringify({ ...metadata, hash }, null, 2),
-                    'utf-8'
-                );
-                this.changedPages.add(url);
-                console.log(`✅ Updated metadata for ${url}`);
+                try {
+                    await fs.writeFile(filePath, JSON.stringify(metadataWithHash, null, 2));
+                    this.changedPages.add(url);
+                    console.log(`✅ Updated metadata saved to ${filePath}`);
+                } catch (error) {
+                    console.error(`❌ Failed to save metadata file: ${error.message}`);
+                    throw error;
+                }
             } else {
                 console.log(`ℹ️ No changes detected for ${url}`);
             }

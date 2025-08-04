@@ -1,24 +1,69 @@
 const { chromium } = require('playwright');
+const fs = require('fs').promises;
+const path = require('path');
 
 /**
  * Session Manager for handling authenticated browser sessions
  */
 class SessionManager {
     constructor(config = {}) {
+        // Default configuration
         this.config = {
+            enabled: false,
+            loginUrl: '',
             credentials: {
-                username: 'standard_user',
-                password: 'secret_sauce'
+                username: '',
+                password: ''
             },
-            loginUrl: 'https://www.saucedemo.com',
-            selectors: {
-                username: '#user-name',
-                password: '#password',
-                loginButton: '#login-button'
+            loginSelectors: {
+                usernameField: '',
+                passwordField: '',
+                loginButton: ''
             },
-            successIndicator: '.inventory_list',
-            ...config
+            successIndicator: '',
+            timeouts: {
+                navigation: 30000,
+                action: 5000,
+                login: 10000
+            },
+            retryOptions: {
+                maxAttempts: 3,
+                delayBetweenAttempts: 1000
+            },
+            extraSteps: [], // Array of additional steps after login
+            ...this.loadConfig(config)
         };
+
+        this.logger = this.setupLogger();
+    }
+
+    /**
+     * Setup logging
+     */
+    setupLogger() {
+        return {
+            info: (message) => console.log(`[SessionManager] ℹ️ ${message}`),
+            warn: (message) => console.warn(`[SessionManager] ⚠️ ${message}`),
+            error: (message) => console.error(`[SessionManager] ❌ ${message}`),
+            success: (message) => console.log(`[SessionManager] ✅ ${message}`)
+        };
+    }
+
+    /**
+     * Load configuration from file or object
+     */
+    loadConfig(config) {
+        if (typeof config === 'string') {
+            try {
+                const configPath = path.resolve(process.cwd(), config);
+                const fileContent = require(configPath);
+                return fileContent.authentication || {};
+            } catch (error) {
+                console.warn(`Failed to load config file: ${error.message}`);
+                return {};
+            }
+        }
+        return config;
     }
 
     /**
@@ -31,32 +76,78 @@ class SessionManager {
         });
 
         try {
-            // Create a new page for login
-            const page = await context.newPage();
-            
-            // Navigate to login page
-            await page.goto(this.config.loginUrl, { waitUntil: 'networkidle' });
+            // Check if authentication is enabled
+            if (!this.config.enabled) {
+                this.logger.warn('Authentication is disabled in configuration');
+                return { context, storage: null };
+            }
 
-            // Fill login form
-            await page.fill(this.config.selectors.username, this.config.credentials.username);
-            await page.fill(this.config.selectors.password, this.config.credentials.password);
-            
-            // Click login button and wait for navigation
-            await Promise.all([
-                page.waitForNavigation({ waitUntil: 'networkidle' }),
-                page.click(this.config.selectors.loginButton)
-            ]);
+            let loginSuccess = false;
+            let lastError;
 
-            // Verify successful login
-            await page.waitForSelector(this.config.successIndicator, { timeout: 5000 });
+            // Retry logic for authentication
+            for (let attempt = 1; attempt <= this.config.retryOptions.maxAttempts; attempt++) {
+                try {
+                    // Create a new page for login
+                    const page = await context.newPage();
+                    
+                    // Navigate to login page
+                    this.logger.info(`Navigating to login page (attempt ${attempt})`);
+                    await page.goto(this.config.loginUrl, { 
+                        waitUntil: 'networkidle',
+                        timeout: this.config.timeouts.navigation 
+                    });
 
-            // Store cookies and localStorage for future use
-            const storage = await this.captureStorageState(context);
-            
-            // Close the login page
-            await page.close();
+                    // Fill login form
+                    this.logger.info('Filling login credentials');
+                    await page.fill(this.config.loginSelectors.usernameField, this.config.credentials.username);
+                    await page.fill(this.config.loginSelectors.passwordField, this.config.credentials.password);
+                    
+                    // Click login button and wait for navigation
+                    this.logger.info('Submitting login form');
+                    await Promise.all([
+                        page.waitForNavigation({ 
+                            waitUntil: 'networkidle',
+                            timeout: this.config.timeouts.navigation 
+                        }),
+                        page.click(this.config.loginSelectors.loginButton)
+                    ]);
 
-            return { context, storage };
+                    // Validate login success
+                    await this.validateLogin(page);
+
+                    // Execute any additional steps if configured
+                    if (this.config.extraSteps.length > 0) {
+                        this.logger.info('Executing additional authentication steps');
+                        await this.executeExtraSteps(page);
+                    }
+
+                    // Store cookies and localStorage
+                    this.logger.info('Capturing authentication state');
+                    const storage = await this.captureStorageState(context);
+                    
+                    // Close the login page
+                    await page.close();
+                    
+                    this.logger.success('Authentication successful');
+                    loginSuccess = true;
+                    return { context, storage };
+
+                } catch (error) {
+                    lastError = error;
+                    this.logger.warn(`Login attempt ${attempt} failed: ${error.message}`);
+                    
+                    if (attempt < this.config.retryOptions.maxAttempts) {
+                        this.logger.info(`Retrying in ${this.config.retryOptions.delayBetweenAttempts}ms...`);
+                        await this.sleep(this.config.retryOptions.delayBetweenAttempts);
+                    }
+                }
+            }
+
+            if (!loginSuccess) {
+                await context.close();
+                throw new Error(`Authentication failed after ${this.config.retryOptions.maxAttempts} attempts. Last error: ${lastError.message}`);
+            }
         } catch (error) {
             await context.close();
             throw new Error(`Authentication failed: ${error.message}`);
@@ -105,14 +196,103 @@ class SessionManager {
     }
 
     /**
-     * Check if URL requires authentication
+     * Check if URL requires authentication based on configuration
      */
     requiresAuth(url) {
-        // Add your logic to determine if a URL needs authentication
-        return url.includes('inventory.html') || 
-               url.includes('cart.html') ||
-               url.includes('checkout') ||
-               url.includes('item.html');
+        // If authentication is not enabled, no URLs require auth
+        if (!this.config.enabled) {
+            return false;
+        }
+
+        try {
+            const urlObj = new URL(url);
+            const loginUrlObj = new URL(this.config.loginUrl);
+
+            // If URL is not from the same domain as login URL, no auth needed
+            if (urlObj.hostname !== loginUrlObj.hostname) {
+                return false;
+            }
+
+            // Check if the URL is the login page itself
+            if (urlObj.pathname === loginUrlObj.pathname) {
+                return false;
+            }
+
+            // By default, assume all other URLs on the same domain need auth
+            return true;
+        } catch (error) {
+            this.logger.warn(`Invalid URL: ${url}`);
+            return false;
+        }
+    }
+
+    /**
+     * Validate login success
+     */
+    async validateLogin(page) {
+        try {
+            if (this.config.successIndicator) {
+                await page.waitForSelector(this.config.successIndicator, { 
+                    timeout: this.config.timeouts.login,
+                    state: 'attached'
+                });
+            }
+
+            // Additional validation checks
+            const url = page.url();
+            if (url === this.config.loginUrl) {
+                // Still on login page, check for error messages
+                const errors = await page.$$eval('[class*="error"], [class*="alert"], [role="alert"]', 
+                    elements => elements.map(el => el.textContent.trim()).filter(text => text.length > 0)
+                );
+                
+                if (errors.length > 0) {
+                    throw new Error(`Login failed: ${errors.join(', ')}`);
+                }
+            }
+
+            return true;
+        } catch (error) {
+            throw new Error(`Login validation failed: ${error.message}`);
+        }
+    }
+
+    /**
+     * Execute additional authentication steps
+     */
+    async executeExtraSteps(page) {
+        for (const step of this.config.extraSteps) {
+            try {
+                this.logger.info(`Executing extra step: ${step.name}`);
+                
+                if (step.waitFor) {
+                    await page.waitForSelector(step.waitFor, { 
+                        timeout: this.config.timeouts.action 
+                    });
+                }
+
+                if (step.click) {
+                    await page.click(step.click);
+                }
+
+                if (step.fill) {
+                    await page.fill(step.selector, step.fill);
+                }
+
+                if (step.wait) {
+                    await page.waitForTimeout(step.wait);
+                }
+            } catch (error) {
+                throw new Error(`Failed to execute step '${step.name}': ${error.message}`);
+            }
+        }
+    }
+
+    /**
+     * Sleep for specified duration
+     */
+    async sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
     }
 }
 

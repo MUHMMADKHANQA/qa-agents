@@ -17,7 +17,7 @@ async function runURLDiscoveryDemo() {
     try {
         // Initialize the URL Discovery Agent
         const agent = new URLDiscoveryAgent({
-            baseUrl: 'https://www.saucedemo.com',
+            baseUrl: 'https://magento.softwaretestingboard.com',
             maxDepth: 2,
             maxPages: 20,
             enableAI: true,
@@ -70,8 +70,7 @@ async function runURLDiscoveryDemo() {
         
         // Demonstrate multi-URL discovery with predefined list
         const clientUrls = [
-            'https://www.saucedemo.com',
-            'https://www.saucedemo.com/inventory.html'
+            
         ];
         
         const agent2 = new URLDiscoveryAgent({

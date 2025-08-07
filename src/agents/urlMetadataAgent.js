@@ -2,8 +2,7 @@ const { chromium } = require('playwright');
 const fs = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
-const { parse } = require('csv-parse');
-const { createReadStream } = require('fs');
+
 const SessionManager = require('../utils/sessionManager');
 const OpenAIService = require('../utils/openAIService');
 const PageAnalyzer = require('../utils/pageAnalyzer');
@@ -15,12 +14,13 @@ const PageAnalyzer = require('../utils/pageAnalyzer');
 class URLMetadataAgent {
     constructor(config = {}) {
         this.config = {
-            urlsFile: path.join(process.cwd(), 'data', 'urls', 'urls.csv'),
+            urlsFile: path.join(process.cwd(), 'data', 'urls', 'urls.json'),
             outputDir: path.join(process.cwd(), 'output', 'metadata'),
             playwright: {
                 headless: true,
                 viewport: { width: 1280, height: 720 },
-                userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+                userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                timeout: 30000
             },
             ai: {
                 enabled: true,
@@ -28,6 +28,7 @@ class URLMetadataAgent {
                 temperature: 0.3,
                 maxTokens: 1000
             },
+            batchSize: 3, // Process 3 URLs at a time to avoid overwhelming
             ...config
         };
 
@@ -35,7 +36,14 @@ class URLMetadataAgent {
         this.context = null;
         this.authContext = null;
         this.sessionManager = new SessionManager(config.auth);
-        this.aiService = new OpenAIService(this.config.ai);
+        
+        // Initialize AI service only if AI is enabled and API key is provided
+        if (this.config.ai?.enabled && this.config.ai?.apiKey) {
+            this.aiService = new OpenAIService(this.config.ai);
+        } else {
+            this.aiService = null;
+        }
+        
         this.changedPages = new Set();
         this.errors = [];
     }
@@ -82,32 +90,34 @@ class URLMetadataAgent {
     }
 
     /**
-     * Read URLs from CSV file
+     * Read URLs from JSON file
      */
-    async readUrlsFromCsv() {
-        const urls = [];
-        const parser = parse({ 
-            delimiter: ',',
-            columns: true // Parse header row
-        });
-
-        return new Promise((resolve, reject) => {
-            createReadStream(this.config.urlsFile)
-                .pipe(parser)
-                .on('data', (row) => {
-                    // Get URL from the 'URLs' column or first column if no header
-                    const url = row.URLs || row[Object.keys(row)[0]];
-                    if (url) urls.push(url);
-                })
-                .on('end', () => resolve(urls))
-                .on('error', reject);
-        });
+    async readUrlsFromJson() {
+        try {
+            const fileContent = await fs.readFile(this.config.urlsFile, 'utf8');
+            const data = JSON.parse(fileContent);
+            
+            // Extract URLs from the discoveredUrls array
+            if (data.discoveredUrls && Array.isArray(data.discoveredUrls)) {
+                return data.discoveredUrls;
+            }
+            
+            // Fallback: if discoveredUrls is not found, return empty array
+            console.warn('⚠️ No discoveredUrls array found in JSON file');
+            return [];
+        } catch (error) {
+            console.error('❌ Error reading JSON file:', error.message);
+            throw new Error(`Failed to read URLs from JSON file: ${error.message}`);
+        }
     }
 
     /**
      * Generate slug from URL for file naming
      */
     generateSlug(url) {
+        if (!url || typeof url !== 'string') {
+            return 'unknown-url';
+        }
         return url
             .replace(/^https?:\/\//, '')
             .replace(/[^\w\s-]/g, '-')
@@ -404,53 +414,53 @@ class URLMetadataAgent {
     generateHash(metadata) {
         // Create a stable version of metadata without dynamic content
         const stableMetadata = {
-            url: metadata.url,
-            title: metadata.title,
+            url: metadata.url || '',
+            title: metadata.title || '',
             meta: {
-                ...metadata.meta,
+                ...(metadata.meta || {}),
                 // Remove potentially dynamic meta tags
                 viewport: undefined,
                 'csrf-token': undefined,
                 'request-id': undefined
             },
             structure: {
-                headers: metadata.structure.headers,
-                lists: metadata.structure.lists,
-                tables: metadata.structure.tables,
-                forms: metadata.structure.forms.map(form => ({
+                headers: metadata.structure?.headers || {},
+                lists: metadata.structure?.lists || { ordered: [], unordered: [] },
+                tables: metadata.structure?.tables || [],
+                forms: (metadata.structure?.forms || []).map(form => ({
                     ...form,
                     // Remove dynamic form attributes
-                    action: form.action.replace(/\?.*$/, ''), // Remove query params
-                    fields: form.fields.map(field => ({
-                        type: field.type,
-                        name: field.name,
-                        required: field.required
+                    action: (form.action || '').replace(/\?.*$/, ''), // Remove query params
+                    fields: (form.fields || []).map(field => ({
+                        type: field.type || '',
+                        name: field.name || '',
+                        required: field.required || false
                     }))
                 })),
-                buttons: metadata.structure.buttons.map(btn => ({
-                    type: btn.type,
-                    text: btn.text
+                buttons: (metadata.structure?.buttons || []).map(btn => ({
+                    type: btn.type || '',
+                    text: btn.text || ''
                 })),
                 navigation: {
-                    breadcrumbs: metadata.structure.navigation.breadcrumbs.map(b => ({
-                        text: b.text,
-                        href: b.href.replace(/\?.*$/, '') // Remove query params
+                    breadcrumbs: (metadata.structure?.navigation?.breadcrumbs || []).map(b => ({
+                        text: b.text || '',
+                        href: (b.href || '').replace(/\?.*$/, '') // Remove query params
                     })),
-                    menus: metadata.structure.navigation.menus.map(menu => ({
-                        items: menu.items.map(item => ({
-                            text: item.text,
-                            href: item.href.replace(/\?.*$/, '') // Remove query params
+                    menus: (metadata.structure?.navigation?.menus || []).map(menu => ({
+                        items: (menu.items || []).map(item => ({
+                            text: item.text || '',
+                            href: (item.href || '').replace(/\?.*$/, '') // Remove query params
                         }))
                     })),
-                    links: metadata.structure.navigation.links.map(link => ({
-                        text: link.text,
-                        href: link.href.replace(/\?.*$/, '') // Remove query params
+                    links: (metadata.structure?.navigation?.links || []).map(link => ({
+                        text: link.text || '',
+                        href: (link.href || '').replace(/\?.*$/, '') // Remove query params
                     }))
                 }
             },
             contentTags: {
-                keywords: metadata.contentTags.keywords,
-                dynamic: metadata.contentTags.dynamic
+                keywords: metadata.contentTags?.keywords || [],
+                dynamic: metadata.contentTags?.dynamic || []
             }
         };
 
@@ -471,6 +481,7 @@ class URLMetadataAgent {
      * Process a single URL
      */
     async processUrl(url) {
+        let page = null;
         try {
             // Choose appropriate context based on URL
             const requiresAuth = this.sessionManager.requiresAuth(url);
@@ -480,24 +491,52 @@ class URLMetadataAgent {
                 throw new Error('Authentication required but no authenticated context available');
             }
 
-            const page = await context.newPage();
+            page = await context.newPage();
             
-            // Add timeout and retry logic for navigation
-            try {
-                await page.goto(url, { 
-                    waitUntil: 'networkidle',
-                    timeout: this.config.playwright?.timeout || 30000
-                });
-            } catch (navError) {
-                console.warn(`⚠️ Navigation timeout for ${url}, retrying with 'domcontentloaded' event...`);
-                await page.goto(url, { 
-                    waitUntil: 'domcontentloaded',
-                    timeout: this.config.playwright?.timeout || 30000
-                });
+            // Add timeout and retry logic for navigation with better error handling
+            let navigationSuccess = false;
+            const maxRetries = 2;
+            
+            for (let attempt = 1; attempt <= maxRetries; attempt++) {
+                try {
+                    if (attempt === 1) {
+                        await page.goto(url, { 
+                            waitUntil: 'networkidle',
+                            timeout: this.config.playwright?.timeout || 30000
+                        });
+                    } else {
+                        console.warn(`⚠️ Retry ${attempt}/${maxRetries} for ${url} with 'domcontentloaded'...`);
+                        await page.goto(url, { 
+                            waitUntil: 'domcontentloaded',
+                            timeout: this.config.playwright?.timeout || 30000
+                        });
+                    }
+                    navigationSuccess = true;
+                    break;
+                } catch (navError) {
+                    if (attempt === maxRetries) {
+                        throw new Error(`Navigation failed after ${maxRetries} attempts: ${navError.message}`);
+                    }
+                    // Close the crashed page and create a new one
+                    try {
+                        await page.close();
+                    } catch (closeError) {
+                        // Ignore close errors
+                    }
+                    page = await context.newPage();
+                }
             }
 
-            // Wait for the body to be available
-            await page.waitForSelector('body', { timeout: 5000 });
+            if (!navigationSuccess) {
+                throw new Error('Navigation failed after all retry attempts');
+            }
+
+            // Wait for the body to be available with timeout
+            try {
+                await page.waitForSelector('body', { timeout: 10000 });
+            } catch (bodyError) {
+                console.warn(`⚠️ Body selector not found for ${url}, continuing anyway...`);
+            }
 
             // Ensure output directory exists
             await fs.mkdir(this.config.outputDir, { recursive: true });
@@ -565,6 +604,15 @@ class URLMetadataAgent {
                 message: error.message,
                 timestamp: new Date().toISOString()
             });
+        } finally {
+            // Ensure page is closed even if there's an error
+            if (page) {
+                try {
+                    await page.close();
+                } catch (closeError) {
+                    // Ignore close errors
+                }
+            }
         }
     }
 
@@ -577,14 +625,25 @@ class URLMetadataAgent {
         }
 
         try {
-            const urls = await this.readUrlsFromCsv();
+            const urls = await this.readUrlsFromJson();
             console.log(`📋 Found ${urls.length} URLs to process`);
 
-            // Process URLs in parallel with a concurrency limit
-            const concurrency = 5;
-            for (let i = 0; i < urls.length; i += concurrency) {
-                const batch = urls.slice(i, i + concurrency);
+            // Process URLs in parallel with a configurable concurrency limit
+            const batchSize = this.config.batchSize || 3;
+            console.log(`🔄 Processing URLs in batches of ${batchSize}...`);
+            
+            for (let i = 0; i < urls.length; i += batchSize) {
+                const batch = urls.slice(i, i + batchSize);
+                const batchNumber = Math.floor(i / batchSize) + 1;
+                const totalBatches = Math.ceil(urls.length / batchSize);
+                
+                console.log(`📦 Processing batch ${batchNumber}/${totalBatches} (${batch.length} URLs)...`);
                 await Promise.all(batch.map(url => this.processUrl(url)));
+                
+                // Add a small delay between batches to prevent overwhelming
+                if (i + batchSize < urls.length) {
+                    await new Promise(resolve => setTimeout(resolve, 1000));
+                }
             }
 
             console.log('\n📊 Summary:');

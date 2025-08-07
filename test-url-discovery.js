@@ -130,10 +130,14 @@ async function testURLDiscoveryAgent() {
         console.log('\nTest 6: Integration Test - Full Discovery');
         try {
             const agent = new URLDiscoveryAgent({
-                baseUrl: 'https://www.saucedemo.com',
-                maxDepth: 1,
-                maxPages: 3,
-                enableAI: false
+                discovery: {
+                    baseUrl: 'https://www.saucedemo.com',
+                    maxDepth: 1,
+                    maxPages: 3
+                },
+                ai: {
+                    enabled: false
+                }
             });
             
             const results = await agent.discoverUrls();

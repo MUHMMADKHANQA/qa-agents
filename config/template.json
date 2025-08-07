@@ -1,13 +1,13 @@
 {
   "project": {
-    "name": "QA Agents System - Generic E-commerce",
+    "name": "QA Agents Project",
     "version": "1.0.0",
-    "description": "URL discovery configuration for generic e-commerce websites"
+    "description": "Generic QA automation project configuration"
   },
   "discovery": {
-    "baseUrl": "https://example-shop.com",
-    "maxDepth": 4,
-    "maxPages": 100,
+    "baseUrl": "https://your-website.com",
+    "maxDepth": 3,
+    "maxPages": 50,
     "timeout": 30000,
     "waitTime": 2000,
     "respectRobotsTxt": true,
@@ -32,20 +32,22 @@
       "*.avi",
       "*.zip",
       "*.rar",
+      "*.tar",
+      "*.gz",
       "mailto:",
       "tel:",
       "javascript:",
-      "#",
-      "/cdn-cgi/",
-      "/wp-content/uploads/"
+      "#"
     ]
   },
   "ai": {
-    "enabled": true,
+    "enabled": false,
     "model": "gpt-4",
-    "temperature": 0.2,
-    "maxTokens": 3000,
-    "enhanceDiscovery": true
+    "temperature": 0.3,
+    "maxTokens": 2000,
+    "enhanceDiscovery": false,
+    "urlDiscovery": false,
+    "apiKey": null
   },
   "output": {
     "directory": "./output",
@@ -57,8 +59,8 @@
     "headless": true,
     "browser": "chromium",
     "viewport": {
-      "width": 1440,
-      "height": 900
+      "width": 1280,
+      "height": 720
     },
     "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
   },
@@ -70,10 +72,10 @@
       "password": ""
     },
     "loginSelectors": {
-      "usernameField": "#email",
-      "passwordField": "#password",
-      "loginButton": ".login-button"
+      "usernameField": "#username",
+      "passwordField": "#password", 
+      "loginButton": "#login-button"
     },
-    "successIndicator": ".user-dashboard"
+    "successIndicator": null
   }
-}
+} 

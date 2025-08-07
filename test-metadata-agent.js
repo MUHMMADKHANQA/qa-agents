@@ -2,8 +2,8 @@ const URLMetadataAgent = require('./src/agents/urlMetadataAgent');
 
 async function main() {
     const agent = new URLMetadataAgent({
-        urlsFile: './data/urls/urls.csv',
-        outputDir: './output/metadata',
+        urlsFile: './data/urls/urls.json',
+        outputDir: './output/metadata/basic',
         playwright: {
             headless: true,
             viewport: { width: 1280, height: 720 }

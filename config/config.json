@@ -1,13 +1,13 @@
 {
   "project": {
-    "name": "QA Agents System",
+    "name": "Automation Exercise",
     "version": "1.0.0",
-    "description": "Modular QA automation system with Playwright and AI integration"
+    "description": "Platform for automating QA processes"
   },
   "discovery": {
-    "baseUrl": "https://example.com",
+    "baseUrl": "https://www.automationexercise.com/",
     "maxDepth": 3,
-    "maxPages": 50,
+    "maxPages": 10,
     "timeout": 30000,
     "waitTime": 2000,
     "respectRobotsTxt": true,
@@ -42,13 +42,15 @@
   },
   "ai": {
     "enabled": true,
-    "model": "gpt-4",
+    "model": "gpt-3.5-turbo",
     "temperature": 0.3,
     "maxTokens": 2000,
-    "enhanceDiscovery": true
+    "enhanceDiscovery": false,
+    "urlDiscovery": false,
+    "apiKey": null
   },
   "output": {
-    "directory": "./output",
+    "directory": "./output/exercise",
     "format": "json",
     "includeMetadata": true,
     "generateReport": true
@@ -63,17 +65,17 @@
     "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
   },
   "authentication": {
-    "enabled": false,
-    "loginUrl": null,
+    "enabled": true,
+    "loginUrl": "https://www.automationexercise.com/login",
     "credentials": {
       "username": "",
       "password": ""
     },
     "loginSelectors": {
-      "usernameField": "#username",
-      "passwordField": "#password", 
-      "loginButton": "#login-button"
+      "usernameField": "input[data-qa='login-email']",
+      "passwordField": "[data-qa='login-password']", 
+      "loginButton": "button[data-qa='login-button']"
     },
-    "successIndicator": null
+    "successIndicator": "ul.nav.navbar-nav li a b"
   }
 }

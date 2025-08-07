@@ -14,12 +14,14 @@ const DataDeduplicator = require('../utils/dataDeduplicator');
 class URLDiscoveryAgent {
     constructor(config = {}) {
         // Load configuration from file or use provided config
-        const configLoader = new ConfigLoader();
+        const configPath = config.configPath || null;
+        const configLoader = new ConfigLoader(configPath);
         const defaultConfig = configLoader.getDiscoveryConfig();
         const playwrightConfig = configLoader.getPlaywrightConfig();
         const aiConfig = configLoader.getAIConfig();
         const outputConfig = configLoader.getOutputConfig();
         const projectInfo = configLoader.getProjectInfo();
+        const authenticationConfig = configLoader.getAuthenticationConfig();
 
         // Merge configurations (provided config overrides defaults)
         this.config = {
@@ -28,7 +30,8 @@ class URLDiscoveryAgent {
             playwright: { ...playwrightConfig, ...(config.playwright || {}) },
             ai: { ...aiConfig, ...(config.ai || {}) },
             output: { ...outputConfig, ...(config.output || {}) },
-            project: { ...projectInfo, ...(config.project || {}) }
+            project: { ...projectInfo, ...(config.project || {}) },
+            authentication: { ...authenticationConfig, ...(config.authentication || {}) }
         };
 
         // Initialize state
@@ -42,16 +45,35 @@ class URLDiscoveryAgent {
         this.deduplicator = new DataDeduplicator();
         
         // Initialize OpenAI if API key is available and AI is enabled
-        if (process.env.OPENAI_API_KEY && this.config.enableAI) {
+        const aiEnabled = this.config.ai?.enabled || this.config.enableAI || false;
+        const urlDiscoveryAI = this.config.ai?.urlDiscovery !== false; // Default to true unless explicitly false
+        
+        // Only enable AI if both general AI and URL discovery AI are enabled
+        const finalAIEnabled = aiEnabled && urlDiscoveryAI;
+        
+        // Validate API key if AI is enabled
+        if (finalAIEnabled && !this.config.ai?.apiKey) {
+            throw new Error('OpenAI API key is required when AI is enabled. Please provide it in the configuration.');
+        }
+        
+        if (this.config.ai?.apiKey && finalAIEnabled) {
             this.openai = new OpenAI({
-                apiKey: process.env.OPENAI_API_KEY
+                apiKey: this.config.ai.apiKey
             });
+            console.log('🤖 OpenAI initialized for AI enhancement');
+        } else {
+            this.openai = null;
         }
 
         console.log('🔍 URL Discovery Agent initialized');
         console.log(`📍 Target Website: ${this.config.baseUrl}`);
         console.log(`🔢 Max Depth: ${this.config.maxDepth}, Max Pages: ${this.config.maxPages}`);
-        console.log(`🧠 AI Enhancement: ${this.config.enableAI ? 'Enabled' : 'Disabled'}`);
+        console.log(`🧠 AI Enhancement: ${finalAIEnabled ? 'Enabled' : 'Disabled'}`);
+        console.log(`🤖 OpenAI Client: ${this.openai ? 'Initialized' : 'Not Available'}`);
+        console.log(`🔐 Authentication: ${this.config.authentication?.enabled ? 'Enabled' : 'Disabled'}`);
+        
+        // Store AI enabled state for consistent access
+        this.aiEnabled = finalAIEnabled;
     }
 
     /**
@@ -216,13 +238,16 @@ class URLDiscoveryAgent {
                     if (!this.discoveredUrls.has(normalizedUrl) && !this.visitedUrls.has(normalizedUrl)) {
                         this.discoveredUrls.add(normalizedUrl);
                         
-                        // Store metadata
+                        // Store metadata with authentication status
                         this.urlMetadata.set(normalizedUrl, {
                             foundOn: currentUrl,
                             linkText: link.text,
                             linkTitle: link.title,
                             depth: depth + 1,
-                            discoveredAt: new Date().toISOString()
+                            discoveredAt: new Date().toISOString(),
+                            requiresAuthentication: this.requiresAuthentication(normalizedUrl),
+                            discoveredInAuthenticatedMode: this.config.authentication?.enabled || false,
+                            authenticationRequired: this.requiresAuthentication(normalizedUrl)
                         });
 
                         // Add to queue if within depth limit
@@ -291,7 +316,11 @@ class URLDiscoveryAgent {
                     forms: []
                 },
                 loadTime: 0,
-                responseCode: 200
+                responseCode: 200,
+                requiresAuthentication: this.requiresAuthentication(url),
+                discoveredInAuthenticatedMode: this.config.authentication?.enabled || false,
+                authenticationStatus: this.config.authentication?.enabled ? 'authenticated' : 'guest',
+                authenticationRequired: this.requiresAuthentication(url)
             };
 
             // Get meta description
@@ -350,6 +379,40 @@ class URLDiscoveryAgent {
     }
 
     /**
+     * Determine if a URL requires authentication based on patterns
+     */
+    requiresAuthentication(url) {
+        const urlLower = url.toLowerCase();
+        
+        // Common patterns that typically require authentication
+        const authPatterns = [
+            '/dashboard',
+            '/profile',
+            '/account',
+            '/settings',
+            '/orders',
+            '/purchases',
+            '/wishlist',
+            '/favorites',
+            '/cart',
+            '/checkout',
+            '/payment',
+            '/billing',
+            '/subscription',
+            '/membership',
+            '/admin',
+            '/manage',
+            '/control-panel',
+            '/user',
+            '/member',
+            '/premium',
+            '/private'
+        ];
+        
+        return authPatterns.some(pattern => urlLower.includes(pattern));
+    }
+
+    /**
      * Determine page type based on URL and content
      */
     determinePageType(url, title) {
@@ -386,7 +449,7 @@ class URLDiscoveryAgent {
      * Use AI to enhance URL discovery with generic website analysis
      */
     async enhanceWithAI(discoveredUrls) {
-        if (!this.openai || !this.config.enableAI) {
+        if (!this.openai || !this.aiEnabled) {
             return [];
         }
 
@@ -432,7 +495,8 @@ Important guidelines:
                 model: this.config.ai.model || 'gpt-4',
                 messages: [{ role: 'user', content: prompt }],
                 temperature: this.config.ai.temperature || 0.3,
-                max_tokens: this.config.ai.maxTokens || 2000
+                max_tokens: this.config.ai.maxTokens || 2000,
+                response_format: { type: 'text' } // Explicit format for better compatibility
             });
 
             const suggestions = response.choices[0]?.message?.content?.split('\n')
@@ -451,7 +515,18 @@ Important guidelines:
             return suggestions;
 
         } catch (error) {
-            console.warn('⚠️ AI enhancement failed:', error.message);
+            // Enhanced error handling with specific error messages
+            if (error.status === 429) {
+                console.warn('⚠️ AI enhancement failed: Rate limit exceeded. Please try again later.');
+            } else if (error.status === 401) {
+                console.warn('⚠️ AI enhancement failed: Invalid API key. Please check your OpenAI API key.');
+            } else if (error.status === 400) {
+                console.warn('⚠️ AI enhancement failed: Invalid request. Please check your input content.');
+            } else if (error.status === 503) {
+                console.warn('⚠️ AI enhancement failed: Service temporarily unavailable. Please try again later.');
+            } else {
+                console.warn('⚠️ AI enhancement failed:', error.message);
+            }
             return [];
         }
     }
@@ -502,6 +577,7 @@ Important guidelines:
             }
 
             console.log('✅ Authentication successful');
+            // Don't close the page - keep the authenticated session in the context
             await page.close();
             return true;
 
@@ -666,7 +742,7 @@ Important guidelines:
     }
 
     /**
-     * Discover URLs from base URL or provided list
+     * Discover URLs from base URL or provided list with authentication support
      */
     async discoverUrls(urlList = null) {
         if (!await this.initialize()) {
@@ -676,6 +752,22 @@ Important guidelines:
         try {
             // Check robots.txt compliance
             await this.checkRobotsTxt(this.config.baseUrl);
+
+            // Perform authentication if configured
+            let authenticated = false;
+            let authContext = null;
+            
+            if (this.config.authentication && this.config.authentication.enabled) {
+                console.log('🔐 Authentication is configured, performing login...');
+                authenticated = await this.performAuthentication();
+                if (authenticated) {
+                    console.log('✅ Authentication successful, will discover authenticated URLs');
+                    // Store the authenticated context for later use
+                    authContext = this.context;
+                } else {
+                    console.warn('⚠️ Authentication failed, continuing with guest mode');
+                }
+            }
 
             // Initialize with base URL or provided list
             if (urlList && Array.isArray(urlList)) {
@@ -698,9 +790,23 @@ Important guidelines:
                     continue;
                 }
 
-                console.log(`🔍 Discovering [${processedCount + 1}/${this.config.maxPages}] depth ${depth}: ${url}`);
+                console.log(`🔍 Discovering [${processedCount + 1}/${this.config.maxPages}] depth ${depth}: ${url}${authenticated ? ' (Authenticated)' : ''}`);
                 
-                const page = await this.context.newPage();
+                // Use authenticated context if available, otherwise use regular context
+                const contextToUse = authContext || this.context;
+                let page;
+                try {
+                    page = await contextToUse.newPage();
+                } catch (contextError) {
+                    console.warn(`⚠️ Error creating page for ${url}:`, contextError.message);
+                    this.errors.push({
+                        type: 'context_error',
+                        url,
+                        message: contextError.message,
+                        timestamp: new Date().toISOString()
+                    });
+                    continue;
+                }
                 
                 try {
                     const startTime = Date.now();
@@ -718,6 +824,7 @@ Important guidelines:
                         if (analysis) {
                             analysis.loadTime = loadTime;
                             analysis.responseCode = response.status();
+                            analysis.authenticated = authenticated; // Add authentication status
                             results.push(analysis);
                         }
 
@@ -744,12 +851,16 @@ Important guidelines:
                         timestamp: new Date().toISOString()
                     });
                 } finally {
-                    await page.close();
+                    try {
+                        await page.close();
+                    } catch (closeError) {
+                        console.warn(`⚠️ Error closing page for ${url}:`, closeError.message);
+                    }
                 }
             }
 
             // Enhance with AI suggestions
-            if (this.config.enableAI && this.openai) {
+            if (this.aiEnabled && this.openai) {
                 console.log('🧠 Enhancing URL discovery with AI...');
                 const aiSuggestions = await this.enhanceWithAI(this.discoveredUrls);
                 
@@ -768,7 +879,10 @@ Important guidelines:
                             foundOn: 'AI_SUGGESTION',
                             linkText: 'AI Generated',
                             depth: 0,
-                            discoveredAt: new Date().toISOString()
+                            discoveredAt: new Date().toISOString(),
+                            requiresAuthentication: this.requiresAuthentication(suggestion),
+                            discoveredInAuthenticatedMode: this.config.authentication?.enabled || false,
+                            authenticationRequired: this.requiresAuthentication(suggestion)
                         });
                     }
                 });
@@ -791,7 +905,11 @@ Important guidelines:
                     maxDepth: this.config.maxDepth,
                     maxPages: this.config.maxPages,
                     followExternalLinks: this.config.followExternalLinks,
-                    aiEnhanced: this.config.enableAI
+                    aiEnhanced: this.config.enableAI,
+                    authentication: {
+                        enabled: this.config.authentication?.enabled || false,
+                        authenticated: authenticated
+                    }
                 },
                 discoveredUrls: Array.from(this.discoveredUrls),
                 urlMetadata: Object.fromEntries(this.urlMetadata),
@@ -801,7 +919,17 @@ Important guidelines:
                     totalProcessed: processedCount,
                     totalErrors: this.errors.length,
                     maxDepth: this.config.maxDepth,
-                    baseUrl: this.config.baseUrl
+                    baseUrl: this.config.baseUrl,
+                    authenticatedPages: results.filter(r => r.discoveredInAuthenticatedMode).length,
+                    guestPages: results.filter(r => !r.discoveredInAuthenticatedMode).length,
+                    requiresAuthentication: results.filter(r => r.requiresAuthentication).length,
+                    publicPages: results.filter(r => !r.requiresAuthentication).length,
+                    authenticationStats: {
+                        discoveredInAuthMode: results.filter(r => r.discoveredInAuthenticatedMode).length,
+                        discoveredInGuestMode: results.filter(r => !r.discoveredInAuthenticatedMode).length,
+                        requiresAuth: results.filter(r => r.requiresAuthentication).length,
+                        publicAccess: results.filter(r => !r.requiresAuthentication).length
+                    }
                 },
                 errors: this.errors
             };

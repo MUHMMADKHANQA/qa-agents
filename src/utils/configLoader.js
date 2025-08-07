@@ -7,7 +7,7 @@ const path = require('path');
  */
 class ConfigLoader {
     constructor(configPath = null) {
-        this.configPath = configPath || path.join(process.cwd(), 'config', 'config.json');
+        this.configPath = configPath || path.join(process.cwd(), 'config', 'luma.json');
         this.config = null;
         this.loadConfig();
     }
@@ -38,59 +38,13 @@ class ConfigLoader {
 
     /**
      * Apply environment variable overrides
+     * Note: Environment variable overrides have been removed to ensure project-specific configuration
+     * All configuration must now be specified in config files for better project management.
      */
     applyEnvironmentOverrides() {
-        // Discovery configuration
-        if (process.env.BASE_URL) {
-            this.config.discovery.baseUrl = process.env.BASE_URL;
-        }
-        if (process.env.MAX_DEPTH) {
-            this.config.discovery.maxDepth = parseInt(process.env.MAX_DEPTH);
-        }
-        if (process.env.MAX_PAGES) {
-            this.config.discovery.maxPages = parseInt(process.env.MAX_PAGES);
-        }
-        if (process.env.TIMEOUT) {
-            this.config.discovery.timeout = parseInt(process.env.TIMEOUT);
-        }
-        if (process.env.RESPECT_ROBOTS_TXT !== undefined) {
-            this.config.discovery.respectRobotsTxt = process.env.RESPECT_ROBOTS_TXT === 'true';
-        }
-        if (process.env.FOLLOW_EXTERNAL_LINKS !== undefined) {
-            this.config.discovery.followExternalLinks = process.env.FOLLOW_EXTERNAL_LINKS === 'true';
-        }
-
-        // AI configuration
-        if (process.env.AI_ENHANCED_DISCOVERY !== undefined) {
-            this.config.ai.enabled = process.env.AI_ENHANCED_DISCOVERY === 'true';
-        }
-        if (process.env.AI_MODEL) {
-            this.config.ai.model = process.env.AI_MODEL;
-        }
-        if (process.env.AI_TEMPERATURE) {
-            this.config.ai.temperature = parseFloat(process.env.AI_TEMPERATURE);
-        }
-
-        // Output configuration
-        if (process.env.OUTPUT_DIRECTORY) {
-            this.config.output.directory = process.env.OUTPUT_DIRECTORY;
-        }
-
-        // Playwright configuration
-        if (process.env.HEADLESS !== undefined) {
-            this.config.playwright.headless = process.env.HEADLESS === 'true';
-        }
-        if (process.env.BROWSER) {
-            this.config.playwright.browser = process.env.BROWSER;
-        }
-
-        // Project configuration
-        if (process.env.PROJECT_NAME) {
-            this.config.project.name = process.env.PROJECT_NAME;
-        }
-        if (process.env.PROJECT_VERSION) {
-            this.config.project.version = process.env.PROJECT_VERSION;
-        }
+        // Environment variable overrides have been removed
+        // All configuration must be specified in config files
+        // This ensures project-specific configuration and better version control
     }
 
     /**
@@ -106,7 +60,11 @@ class ConfigLoader {
 
         for (const field of required) {
             if (!this.getNestedValue(this.config, field)) {
-                throw new Error(`Required configuration field missing: ${field}`);
+                if (field === 'discovery.baseUrl') {
+                    throw new Error(`Required configuration field missing: ${field}. Please add baseUrl to your config file.`);
+                } else {
+                    throw new Error(`Required configuration field missing: ${field}`);
+                }
             }
         }
 
@@ -178,7 +136,8 @@ class ConfigLoader {
             model: this.config.ai.model,
             temperature: this.config.ai.temperature,
             maxTokens: this.config.ai.maxTokens,
-            enhanceDiscovery: this.config.ai.enhanceDiscovery
+            enhanceDiscovery: this.config.ai.enhanceDiscovery,
+            apiKey: this.config.ai.apiKey
         };
     }
 
@@ -202,6 +161,26 @@ class ConfigLoader {
             name: this.config.project.name,
             version: this.config.project.version,
             description: this.config.project.description
+        };
+    }
+
+    /**
+     * Get authentication configuration
+     */
+    getAuthenticationConfig() {
+        return this.config.authentication || {
+            enabled: false,
+            loginUrl: null,
+            credentials: {
+                username: '',
+                password: ''
+            },
+            loginSelectors: {
+                usernameField: '#username',
+                passwordField: '#password',
+                loginButton: '#login-button'
+            },
+            successIndicator: null
         };
     }
 
